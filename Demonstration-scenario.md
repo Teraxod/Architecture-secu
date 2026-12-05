@@ -1,4 +1,4 @@
-[DEMO_SCENARIO.md](https://github.com/user-attachments/files/35893959/DEMO_SCENARIO.md)
+[DEMO_SCENARIO.md](https://github.com/user-attachments/files/35908894/DEMO_SCENARIO.md)
 # Scénario de démonstration – « Une journée chez StartupMed »
 
 Démonstration d'environ **10 minutes**, racontée comme une histoire en 4 actes, avec 4 acteurs placés là où ils seraient en vrai.
@@ -14,7 +14,7 @@ Remplacer `<IP_VM>` par l'adresse de la VM (`ip -br a`).
 | Fenêtre | Acteur | Où | En vrai |
 |---|---|---|---|
 | **Navigateur** : dashboard Wazuh | **L'analyste SOC** | Windows, par le tunnel SSH | Son poste au SOC |
-| **PowerShell 1** | **Le médecin** (Dr Martin) | Windows, par le WAF (port 8080) | Son PC, par Internet |
+| **PowerShell 1** | **Le médecin** (Dr Marc) | Windows, par le WAF (port 8080) | Son PC, par Internet |
 | **PowerShell 2** : session SSH sur le bastion | **L'administrateur** | Windows, par le bastion (port 2222) | Son PC, par le VPN puis le bastion |
 | **Terminal SSH sur la VM** | **La régie** | `~/startupmed-soc-demo` | N'existe pas : c'est l'outil de démo |
 
@@ -25,6 +25,31 @@ Disposition conseillée : le dashboard en grand, les trois terminaux empilés à
 ---
 
 ## Préparation
+
+### Une seule fois : Marc remplace le Dr Martin
+
+Le médecin de la démo est **Marc** (`marcd@startupmed.com`), à la place du compte d'origine `dr.martin@startupmed.example`. Dans la VM, en root :
+
+```bash
+cd ~/startupmed-soc-demo/lab
+
+# 1. Le compte de Marc doit exister en base (erreur de doublon sans conséquence s'il existe déjà)
+docker compose exec postgres psql -U startupmed_admin -d startupmed -c \
+"INSERT INTO medecins (email, nom, password_hash) VALUES ('marcd@startupmed.com', 'Dr Marc', crypt('<mot de passe de Marc>', gen_salt('bf')));"
+
+# 2. L'attaquant « vole » le compte de Marc (scénarios 1, 2 et 6)
+cat > docker-compose.override.yml <<'EOF2'
+services:
+  attacker:
+    environment:
+      STOLEN_EMAIL: marcd@startupmed.com
+      STOLEN_PASSWORD: '<mot de passe de Marc>'
+EOF2
+docker compose up -d attacker
+docker compose exec attacker env | grep STOLEN
+```
+
+À refaire après une réinitialisation complète (`down -v`) ou une réinstallation : le compte de Marc disparaît alors de la base.
 
 ### La veille
 - [ ] Répétition complète, chronométrée.
@@ -38,7 +63,6 @@ Disposition conseillée : le dashboard en grand, les trois terminaux empilés à
 cd ~/startupmed-soc-demo
 ./scripts/00-check.sh          # uniquement des [OK]
 ./scripts/reset.sh             # remet la démo à zéro
-grep DEMO_DOCTOR_PASSWORD lab/.env    # noter le mot de passe du Dr Martin
 grep POSTGRES_PASSWORD lab/.env       # noter le mot de passe administrateur de la base
 clear
 ```
@@ -54,7 +78,7 @@ ssh -L 8443:127.0.0.1:443 user@<IP_VM>
 **4. Le médecin** (PowerShell 1), préparer les variables :
 ```powershell
 $IP  = "<IP_VM>"
-$mdp = "<valeur de DEMO_DOCTOR_PASSWORD>"
+$mdp = "<mot de passe de Marc>"
 clear
 ```
 
@@ -72,10 +96,10 @@ Vérifier que la connexion marche, puis `exit` et `clear` : on se reconnectera p
 
 ### Le médecin consulte un dossier — PowerShell 1
 
-> *« Le Dr Martin se connecte depuis son cabinet. Il passe par le seul point d'entrée web : le WAF. »*
+> *« Le Dr Marc se connecte depuis son cabinet. Il passe par le seul point d'entrée web : le WAF. »*
 
 ```powershell
-$body  = @{ email = "dr.martin@startupmed.example"; password = $mdp } | ConvertTo-Json
+$body  = @{ email = "marcd@startupmed.com"; password = $mdp } | ConvertTo-Json
 $login = Invoke-RestMethod -Method Post -Uri "http://$($IP):8080/api/login" -ContentType "application/json" -Body $body
 $h     = @{ Authorization = "Bearer $($login.token)" }
 
@@ -109,7 +133,7 @@ Filtre :
 rule.id:(100103 or 100104 or 5715)
 ```
 **Refresh**. Montrer :
-- **100103** : la connexion du Dr Martin ;
+- **100103** : la connexion du Dr Marc ;
 - **100104** : la consultation, avec `data.srcuser` (qui) et `data.patient_id` (quel dossier) ;
 - **5715** (agent `admin-bastion`) : la connexion de l'administrateur au bastion.
 
@@ -146,7 +170,7 @@ exit
 
 ## Acte 3 – Les attaques (4 min)
 
-> *« Un attaquant a volé les identifiants du Dr Martin, par hameçonnage par exemple. »*
+> *« Un attaquant a volé les identifiants du Dr Marc, par hameçonnage par exemple. »*
 
 ### L'injection SQL — régie
 
@@ -181,11 +205,11 @@ rule.id:100105
 ```
 Ouvrir l'alerte et montrer :
 - `rule.level` : 12 ;
-- `data.srcuser` : le **même compte** que le Dr Martin à l'acte 1 ;
+- `data.srcuser` : le **même compte** que le Dr Marc à l'acte 1 ;
 - `rule.description` : 20 dossiers en moins de 60 secondes ;
 - `rule.mitre.technique` : *Data from Information Repositories* (T1213).
 
-> *« Le WAF ne peut rien faire : les requêtes sont légitimes. C'est le comportement qui est anormal. Le Dr Martin a consulté un dossier ce matin ; ce compte vient d'en lire trente en dix secondes. C'est la menace la plus sérieuse pour des données de santé, et elle déclenche l'obligation de notifier la CNIL sous 72 heures. »*
+> *« Le WAF ne peut rien faire : les requêtes sont légitimes. C'est le comportement qui est anormal. Le Dr Marc a consulté un dossier ce matin ; ce compte vient d'en lire trente en dix secondes. C'est la menace la plus sérieuse pour des données de santé, et elle déclenche l'obligation de notifier la CNIL sous 72 heures. »*
 
 ---
 
