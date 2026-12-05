@@ -1,4 +1,4 @@
-[DEMO_SCENARIO.md](https://github.com/user-attachments/files/35908894/DEMO_SCENARIO.md)
+[DEMO_SCENARIO.md](https://github.com/user-attachments/files/35909868/DEMO_SCENARIO.md)
 # Scénario de démonstration – « Une journée chez StartupMed »
 
 Démonstration d'environ **10 minutes**, racontée comme une histoire en 4 actes, avec 4 acteurs placés là où ils seraient en vrai.
@@ -16,11 +16,12 @@ Remplacer `<IP_VM>` par l'adresse de la VM (`ip -br a`).
 | **Navigateur** : dashboard Wazuh | **L'analyste SOC** | Windows, par le tunnel SSH | Son poste au SOC |
 | **PowerShell 1** | **Le médecin** (Dr Marc) | Windows, par le WAF (port 8080) | Son PC, par Internet |
 | **PowerShell 2** : session SSH sur le bastion | **L'administrateur** | Windows, par le bastion (port 2222) | Son PC, par le VPN puis le bastion |
+| **Terminal « attaquant »** : session dans le conteneur `attacker` | **L'attaquant** | Zone Internet, invite `root@attaquant` | N'importe où sur Internet |
 | **Terminal SSH sur la VM** | **La régie** | `~/startupmed-soc-demo` | N'existe pas : c'est l'outil de démo |
 
-La régie sert uniquement à lancer les scénarios. Présentez-la comme telle : « je déclenche l'attaque depuis la régie ».
+La régie sert uniquement à la préparation et à la preuve du cloisonnement (acte 2). Présentez-la comme telle.
 
-Disposition conseillée : le dashboard en grand, les trois terminaux empilés à côté. Police agrandie partout (Ctrl + molette).
+Disposition conseillée : le dashboard en grand, les quatre terminaux empilés à côté. Police agrandie partout (Ctrl + molette).
 
 ---
 
@@ -87,6 +88,16 @@ clear
 ssh -i admin_ed25519 -p 2222 admin-ops@<IP_VM>
 ```
 Vérifier que la connexion marche, puis `exit` et `clear` : on se reconnectera pendant la démo.
+
+**6. L'attaquant** (un terminal SSH sur la VM, en root) :
+```bash
+cd ~/startupmed-soc-demo/lab
+docker compose exec attacker bash
+clear
+```
+L'invite devient `root@attaquant` : c'est la fenêtre de l'attaquant pour l'acte 3.
+
+**7. Dashboard** : ajouter les colonnes `data.srcuser`, `data.srcip` et `data.patient_id`. Vérifier que la période est **Today** ou **Last 1 hour** (et non une période qui s'arrête dans le passé).
 
 ---
 
@@ -172,10 +183,28 @@ exit
 
 > *« Un attaquant a volé les identifiants du Dr Marc, par hameçonnage par exemple. »*
 
-### L'injection SQL — régie
+### Prouver qu'on est l'attaquant — terminal attaquant
+
+> *« Je me place maintenant du côté de l'attaquant, quelque part sur Internet. »*
 
 ```bash
-./scripts/02-sqli-waf.sh
+hostname                                                     # attaquant
+hostname -I                                                  # une adresse de la zone Internet (172.20.x.x)
+curl -s --max-time 3 http://api:5000/health || echo "API injoignable"     # pas d'accès direct à l'API
+curl -s --max-time 3 http://postgres:5432   || echo "Base injoignable"    # ni à la base
+curl -s $TARGET_WEB/health; echo                             # seul le site public répond, par le WAF
+```
+
+> *« L'attaquant ne voit rien de l'intérieur. Sa seule porte, c'est le site public, protégé par le WAF. Il a récupéré les identifiants du Dr Marc. »*
+
+```bash
+echo $STOLEN_EMAIL
+```
+
+### L'injection SQL — terminal attaquant
+
+```bash
+/scenarios/02-sqli.sh
 ```
 La recherche normale répond 200, les injections répondent **403** : bloquées.
 
@@ -186,16 +215,16 @@ rule.id:(100110 or 100112)
 Ouvrir une alerte **100110** (loupe à gauche) et montrer :
 - `rule.level` : 10 ;
 - `rule.mitre.technique` : *Exploit Public-Facing Application* (T1190) ;
-- `full_log` : la requête avec l'injection, et le code 403.
+- `full_log` : la requête avec l'injection, le code 403, et l'outil de l'attaquant (`curl/…`) à la fin de la ligne.
 
 > *« L'API contient une faille volontaire. Le WAF la neutralise, et le SOC voit la tentative. »*
 
-### L'exfiltration — régie
+### L'exfiltration — terminal attaquant
 
 > *« L'attaquant change de tactique : avec le compte volé, il n'a pas besoin de faille. Il lit simplement les dossiers, un par un. »*
 
 ```bash
-./scripts/06-exfiltration.sh
+/scenarios/06-exfiltration.sh
 ```
 30 dossiers lus en quelques secondes.
 
@@ -210,6 +239,8 @@ Ouvrir l'alerte et montrer :
 - `rule.mitre.technique` : *Data from Information Repositories* (T1213).
 
 > *« Le WAF ne peut rien faire : les requêtes sont légitimes. C'est le comportement qui est anormal. Le Dr Marc a consulté un dossier ce matin ; ce compte vient d'en lire trente en dix secondes. C'est la menace la plus sérieuse pour des données de santé, et elle déclenche l'obligation de notifier la CNIL sous 72 heures. »*
+
+**À vérifier pendant la répétition :** comparez la colonne `data.srcip` de la connexion de Marc (acte 1, depuis Windows) et de l'exfiltration (acte 3, depuis l'attaquant). Si les deux adresses diffèrent, c'est un argument de plus : *« même compte, mais pas depuis le même endroit »*.
 
 ---
 
@@ -227,11 +258,11 @@ Ouvrir l'alerte et montrer :
 
 ## Options si vous avez du temps
 
-| Option | Commande (régie) | Ce qu'elle montre |
+| Option | Commandes | Ce qu'elle montre |
 |---|---|---|
-| **Le WAF désactivé** | `cd lab && WAF_MODE=DetectionOnly docker compose up -d waf && cd ..`, puis `./scripts/02-sqli-waf.sh`, puis `cd lab && docker compose up -d waf && cd ..` | Les injections passent (200) : alerte **100111, niveau 14**. Défense en profondeur |
-| **Force brute SSH** | `./scripts/05-bruteforce-ssh.sh` | Le bastion est attaqué : **100120** |
-| **Persistance** | `./scripts/03-persistence.sh` | Une tâche planifiée est déposée sur le bastion : **100200** en quelques secondes, visible dans *File Integrity Monitoring* |
+| **Le WAF désactivé** | Régie : `cd lab && WAF_MODE=DetectionOnly docker compose up -d waf && cd ..`<br>Attaquant : `/scenarios/02-sqli.sh`<br>Régie : `cd lab && docker compose up -d waf && cd ..` | Les injections passent (200) : alerte **100111, niveau 14**. Défense en profondeur |
+| **Force brute SSH** | Attaquant : `/scenarios/05-bruteforce-ssh.sh` | Le bastion est attaqué : **5712** puis **100120** |
+| **Persistance** | Régie : `./scripts/03-persistence.sh` | Une tâche planifiée est déposée sur le bastion (l'attaquant y serait déjà entré) : **100200** en quelques secondes, visible dans *File Integrity Monitoring* |
 
 ---
 
@@ -255,7 +286,7 @@ Ouvrir l'alerte et montrer :
 | *La connexion de l'administrateur à la base est-elle tracée ?* | Sa connexion au bastion, oui. Ses requêtes SQL, pas encore : en production, on activerait l'audit de PostgreSQL (pgAudit) et on l'enverrait au SOC |
 | *Que manque-t-il pour être conforme HDS ?* | Chiffrement des flux internes (TLS), MFA, sauvegardes chiffrées testées, redondance, contrôle d'accès par patient |
 | *Pourquoi le bastion voit-il tous les ports de la base ?* | Limite du lab : Docker isole par réseau, pas par port. En production, un pare-feu ne laisserait passer que le 5432 |
-| *Comment avez-vous lancé les attaques ?* | Depuis la régie, qui pilote un conteneur placé dans la zone Internet : il n'atteint StartupMed que par les ports publics, comme un vrai attaquant |
+| *Comment avez-vous lancé les attaques ?* | Depuis le conteneur de l'attaquant, placé dans la zone Internet : il n'atteint StartupMed que par les ports publics, comme un vrai attaquant. Je l'ai montré avant l'attaque (API et base injoignables) |
 | *Pourquoi un WAF si le code peut être corrigé ?* | Défense en profondeur : le code peut avoir des failles inconnues. Le WAF est une barrière de plus, et le SOC surveille les deux |
 | *Les données sont-elles réelles ?* | Non, entièrement fictives (préfixe `FICTIF-` sur les numéros de sécurité sociale) |
 
